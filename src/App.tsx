@@ -108,6 +108,13 @@ const HREarnedLeaveEncashmentDetails = lazy(() => import("./pages/HRBranchManage
 const MaternityLeaveEncashmentList = lazy(() => import("./pages/HRBranchManager/MaternityLeaveEncashmentList"));
 const HRMaternityLeaveEncashmentDetails = lazy(() => import("./pages/HRBranchManager/MaternityLeaveEncashmentDetail.tsx"));
 
+
+/*
+  Job card
+*/
+
+const JobCard = lazy(() => import("./pages/JobCardDashboard"));
+
 /**
  * 🔐 Auth Check
  */
@@ -701,6 +708,12 @@ export default function App() {
             path="/hr-branch-manager/attendance-and-workforce-movement/maternity-leave-encashment/:requestId"
             element={<ProtectedRoute>
               <HRMaternityLeaveEncashmentDetails />
+            </ProtectedRoute>}
+          />
+          <Route
+            path="/job-card"
+            element={<ProtectedRoute>
+              <JobCard />
             </ProtectedRoute>}
           />
 

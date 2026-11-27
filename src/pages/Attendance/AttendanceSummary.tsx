@@ -632,8 +632,11 @@ const AttendanceSummary: React.FC = () => {
           <a href="/hr-branch-manager">
             Click to go to HR Branch Manager Dashboard
           </a>
+          <br />
+          <a href="/job-card">
+            Click to go to Job Card
+          </a>
         </section>
-
         {/* =================================================
             FOOTER
         ================================================= */}
