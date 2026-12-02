@@ -75,7 +75,12 @@ const formatTime = (value?: string | null) => {
   if (/^\d{4}-\d{2}-\d{2}T/.test(value)) {
     const d = new Date(value);
     if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+      return d.toLocaleTimeString("en-GB", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        timeZone: "UTC", // show the stored clock time, no local conversion
+      });
     }
   }
   return value;
