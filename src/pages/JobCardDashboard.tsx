@@ -234,7 +234,7 @@ function JobCardView({ card }: { card: JobCard }) {
         <Stat label="Leave" value={totals.leaveDays} />
         <Stat label="Gazette holidays" value={totals.gazetteHolidayDays} />
         <Stat label="Weekly holidays" value={totals.weeklyHolidayDays} />
-        <Stat label="Hours worked" value={totals.totalWorkedHours} />
+        <Stat label="Hours worked" value={totals.totalWorkedHours.toFixed(2)} />
         <Stat label="OT hours" value={totals.totalOtHours} />
       </dl>
 
