@@ -1,9 +1,24 @@
-import { useMemo, useRef, useState, type KeyboardEvent, type ClipboardEvent } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
+import { useForm } from "react-hook-form";
+import toast from "react-hot-toast";
+
+import type { Option } from "../components/CommonInputFields";
+import CommonInputField from "../components/CommonInputFields";
 import { api } from "../api/client";
+import { API_ROUTES } from "../api/routes";
 
 /* ------------------------------------------------------------------ */
-/* Types (mirror the API response)                                     */
+/* Types                                                               */
 /* ------------------------------------------------------------------ */
+
+// Employee search result (same endpoint ForwardLeaveRequest uses)
+interface Employee {
+  employeeId: string;
+  employeeName: string;
+  employeeCode: string; // <- the "Employee ID" the user sees
+  designationName?: string;
+  departmentName?: string;
+}
 
 interface JobCardHeader {
   employeeId: string;
@@ -18,6 +33,14 @@ interface JobCardHeader {
   month: number;
 }
 
+interface Punch {
+  time: string;
+  device?: string;
+  kind?: string;
+  note?: string;
+  duplicate?: boolean;
+}
+
 interface JobCardDay {
   attendanceDate: string;
   dayLabel: string;
@@ -28,6 +51,9 @@ interface JobCardDay {
   actualOutTime: string | null;
   duration: string | null;
   otPayableHours: number;
+  remarks?: string | null;
+  logic?: string | null;
+  punches?: Punch[];
 }
 
 interface JobCardTotals {
@@ -46,421 +72,778 @@ interface JobCard {
   totals: JobCardTotals;
 }
 
-/* ------------------------------------------------------------------ */
-/* Config                                                              */
-/* ------------------------------------------------------------------ */
+interface Edit {
+  inTime: string | null; // "HH:mm"
+  outTime: string | null;
+  otHours: number | null; // null = keep auto
+  reason: string;
+}
 
-// Change to your API base URL, or leave empty to use a same-origin proxy.
+interface Row {
+  key: string;
+  day: JobCardDay;
+  date: string; // yyyy-MM-dd
+}
 
-const MONTHS = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
+interface SearchForm {
+  employeeId: string; // only used by the search dropdown
+}
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-const formatDate = (value?: string | null) => {
-  if (!value) return "—";
-  const d = new Date(value);
+const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+
+const toMin = (v?: string | null): number | null => {
+  if (!v) return null;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(v)) {
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d.getUTCHours() * 60 + d.getUTCMinutes(); // stored clock time
+  }
+  const m = v.match(/^(\d{1,2}):(\d{2})/);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+const hhmm = (m: number | null) => (m == null ? "" : `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`);
+
+const fmt12 = (m: number | null) => {
+  if (m == null) return "—";
+  const h = Math.floor(m / 60) % 24;
+  return `${h % 12 || 12}:${pad(m % 60)} ${h >= 12 ? "PM" : "AM"}`;
+};
+
+const hrs = (m: number) => (m <= 0 ? "—" : `${Math.floor(m / 60)}h ${pad(m % 60)}m`);
+
+const durationMin = (v?: string | null) => {
+  if (!v) return 0;
+  const m = v.match(/(\d+)\s*(?:h|:)\s*(\d+)/i);
+  if (m) return Number(m[1]) * 60 + Number(m[2]);
+  const n = Number(v);
+  return Number.isNaN(n) ? 0 : Math.round(n * 60);
+};
+
+const dateOnly = (v: string) => v.slice(0, 10);
+
+const dlabel = (iso: string) =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", {
+    weekday: "short", day: "2-digit", month: "short", year: "numeric", timeZone: "UTC",
+  });
+
+const formatDate = (v?: string | null) => {
+  if (!v) return "—";
+  const d = new Date(v);
   return Number.isNaN(d.getTime())
-    ? value
+    ? v
     : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 };
 
-// actualOutTime arrives as an ISO date-time; the other times are plain strings.
-const formatTime = (value?: string | null) => {
-  if (!value) return "—";
-  if (/^\d{4}-\d{2}-\d{2}T/.test(value)) {
-    const d = new Date(value);
-    if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleTimeString("en-GB", {
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-        timeZone: "UTC", // show the stored clock time, no local conversion
-      });
-    }
+const monthStart = () => {
+  const n = new Date();
+  return `${n.getFullYear()}-${pad(n.getMonth() + 1)}-01`;
+};
+const monthEnd = () => {
+  const n = new Date();
+  const last = new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate();
+  return `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(last)}`;
+};
+
+// every (year, month) between two yyyy-MM-dd dates
+const monthsBetween = (from: string, to: string) => {
+  const out: { year: number; month: number }[] = [];
+  let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7));
+  const ey = Number(to.slice(0, 4)), em = Number(to.slice(5, 7));
+  while (y < ey || (y === ey && m <= em)) {
+    out.push({ year: y, month: m });
+    if (++m > 12) { m = 1; y++; }
   }
-  return value;
+  return out;
 };
 
 const statusStyle = (status: string) => {
-  const s = status.toLowerCase();
-  if (s.startsWith("p") || s.includes("present")) return "bg-emerald-50 text-emerald-700 ring-emerald-600/20";
-  if (s.startsWith("a") || s.includes("absent")) return "bg-rose-50 text-rose-700 ring-rose-600/20";
-  if (s.includes("leave") || s === "l") return "bg-amber-50 text-amber-800 ring-amber-600/20";
-  if (s.includes("holiday") || s.includes("gazette") || s.includes("weekly") || s === "w" || s === "h")
-    return "bg-sky-50 text-sky-700 ring-sky-600/20";
-  return "bg-stone-100 text-stone-700 ring-stone-500/20";
+  const s = (status || "").toLowerCase();
+  if (s.includes("missing") || s.includes("exception"))
+    return "bg-[#f3e8ff] text-[#6d28d9] dark:bg-[#2e1a47] dark:text-[#c4b5fd]";
+  if (s.includes("absent") || s === "a")
+    return "bg-[#fde7e4] text-[#b42318] dark:bg-[#3b1613] dark:text-[#ff9a8f]";
+  if (s.includes("weekly off") && !s.includes("attendance"))
+    return "bg-[#e8edf1] text-[#475569] dark:bg-[#22343e] dark:text-[#a9b8c3]";
+  if (s.includes("holiday") && !s.includes("attendance"))
+    return "bg-[#ffedd5] text-[#9a3412] dark:bg-[#3b2110] dark:text-[#fdba74]";
+  if (s.includes("present") || s.includes("attendance") || s.startsWith("p"))
+    return "bg-[#e2f4e8] text-[#166534] dark:bg-[#12301f] dark:text-[#6fd49a]";
+  return "bg-[#fdf1dd] text-[#b45309] dark:bg-[#3a2a10] dark:text-[#f5b861]";
 };
 
-/* ------------------------------------------------------------------ */
-/* Multi-value employee ID input                                       */
-/* ------------------------------------------------------------------ */
+const isWorked = (s: string) => /present|attendance|official/i.test(s);
 
-interface EmployeeIdInputProps {
-  value: string[];
-  onChange: (ids: string[]) => void;
-}
-
-function EmployeeIdInput({ value, onChange }: EmployeeIdInputProps) {
-  const [draft, setDraft] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  const addIds = (raw: string) => {
-    const incoming = raw
-      .split(/[\s,;]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (!incoming.length) return;
-    onChange(Array.from(new Set([...value, ...incoming])));
-    setDraft("");
-  };
-
-  const removeId = (id: string) => onChange(value.filter((v) => v !== id));
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" || e.key === "," || e.key === " ") {
-      if (draft.trim()) {
-        e.preventDefault();
-        addIds(draft);
-      }
-    } else if (e.key === "Backspace" && !draft && value.length) {
-      removeId(value[value.length - 1]);
-    }
-  };
-
-  const handlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
-    const text = e.clipboardData.getData("text");
-    if (/[\s,;]/.test(text)) {
-      e.preventDefault();
-      addIds(text);
-    }
-  };
-
-  return (
-    <div
-      onClick={() => inputRef.current?.focus()}
-      className="flex min-h-[42px] w-full cursor-text flex-wrap items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2 py-1.5 focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-600/20"
-    >
-      {value.map((id) => (
-        <span
-          key={id}
-          className="inline-flex items-center gap-1 rounded-md bg-teal-50 py-0.5 pl-2 pr-1 text-sm font-medium text-teal-800 ring-1 ring-inset ring-teal-600/20"
-        >
-          {id}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              removeId(id);
-            }}
-            aria-label={`Remove employee ${id}`}
-            className="rounded p-0.5 text-teal-700 hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-          >
-            <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true">
-              <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
-            </svg>
-          </button>
-        </span>
-      ))}
-      <input
-        ref={inputRef}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={handleKeyDown}
-        onPaste={handlePaste}
-        onBlur={() => draft.trim() && addIds(draft)}
-        placeholder={value.length ? "Add another ID" : "Type an employee ID, press Enter"}
-        className="min-w-[160px] flex-1 border-0 bg-transparent px-1 py-1 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none"
-        aria-label="Employee IDs"
-      />
-    </div>
-  );
-}
+/* Shared class names */
+const panel = "rounded-[10px] border border-[#d9e0e5] bg-white p-4 dark:border-[#27404d] dark:bg-[#16252e]";
+const field =
+  "w-full rounded-md border border-[#d9e0e5] bg-[#f2f5f7] px-2.5 py-2 text-[15px] text-[#14212b] focus:outline-2 focus:outline-offset-1 focus:outline-[#0f5c6e] dark:border-[#27404d] dark:bg-[#0e1a21] dark:text-[#e6edf1] dark:focus:outline-[#4cc2d8]";
+const labelCls = "mb-1 block text-[13px] text-[#5d6b76] dark:text-[#93a4b0]";
+const btn =
+  "rounded-md border border-[#d9e0e5] bg-white px-3.5 py-2 text-[15px] text-[#14212b] hover:bg-[#f2f5f7] focus-visible:outline-2 focus-visible:outline-[#0f5c6e] dark:border-[#27404d] dark:bg-[#16252e] dark:text-[#e6edf1] dark:hover:bg-[#1b3641]";
+const btnPrimary =
+  "rounded-md border border-[#0f5c6e] bg-[#0f5c6e] px-3.5 py-2 text-[15px] font-bold text-white hover:bg-[#0c4a59] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f5c6e] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#4cc2d8] dark:bg-[#4cc2d8] dark:text-[#06222a] dark:hover:bg-[#6fd0e2]";
+const linkBtn = "px-1.5 py-1 text-[15px] text-[#0f5c6e] underline dark:text-[#4cc2d8]";
+const muted = "text-[#5d6b76] dark:text-[#93a4b0]";
+const td = "whitespace-nowrap border-b border-[#d9e0e5] px-3 py-2 dark:border-[#27404d]";
 
 /* ------------------------------------------------------------------ */
-/* Job card display                                                    */
+/* Small components                                                    */
 /* ------------------------------------------------------------------ */
 
-function Stat({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div className="rounded-lg bg-stone-50 px-3 py-2.5">
-      <dd className="text-xl font-semibold tabular-nums text-stone-900">{value}</dd>
-      <dt className="text-xs text-stone-500">{label}</dt>
-    </div>
-  );
-}
+const Th = ({ children }: { children: React.ReactNode }) => (
+  <th className="whitespace-nowrap border-b border-[#d9e0e5] bg-[#f2f5f7] px-3 py-2.5 text-left text-[13px] font-medium text-[#5d6b76] dark:border-[#27404d] dark:bg-[#0e1a21] dark:text-[#93a4b0]">
+    {children}
+  </th>
+);
 
-function Detail({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className="text-xs text-stone-500">{label}</dt>
-      <dd className="text-sm font-medium text-stone-900">{value || "—"}</dd>
-    </div>
-  );
-}
+const Stat = ({ label, value }: { label: string; value: string | number }) => (
+  <div className={`${panel} min-w-[128px] !px-3.5 !py-2`}>
+    <b className="block text-xl font-bold tabular-nums">{value}</b>
+    <span className={`text-[13px] ${muted}`}>{label}</span>
+  </div>
+);
 
-function JobCardView({ card }: { card: JobCard }) {
-  const { header, days, totals } = card;
-
-  return (
-    <article className="overflow-hidden rounded-xl border border-stone-200 bg-white shadow-sm">
-      <header className="border-b border-stone-200 p-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-lg font-semibold text-stone-900">
-            {header.employeeName}
-            <span className="ml-2 text-sm font-normal text-stone-500">ID {header.employeeId}</span>
-          </h2>
-          <p className="text-sm text-stone-500">
-            {MONTHS[header.month - 1] ?? header.month} {header.year}
-          </p>
-        </div>
-        <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3 lg:grid-cols-6">
-          <Detail label="Designation" value={header.designation} />
-          <Detail label="Department" value={header.department} />
-          <Detail label="Grade" value={header.grade} />
-          <Detail label="Shift" value={header.shiftName} />
-          <Detail label="Dimension" value={header.dimension} />
-          <Detail label="Joined" value={formatDate(header.joiningDate)} />
-        </dl>
-      </header>
-
-      <dl className="grid grid-cols-2 gap-2 border-b border-stone-200 p-5 sm:grid-cols-4 lg:grid-cols-7">
-        <Stat label="Present" value={totals.presentDays} />
-        <Stat label="Absent" value={totals.absentDays} />
-        <Stat label="Leave" value={totals.leaveDays} />
-        <Stat label="Gazette holidays" value={totals.gazetteHolidayDays} />
-        <Stat label="Weekly holidays" value={totals.weeklyHolidayDays} />
-        <Stat label="Hours worked" value={totals.totalWorkedHours.toFixed(2)} />
-        <Stat label="OT hours" value={totals.totalOtHours} />
-      </dl>
-
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[760px] text-left text-sm">
-          <thead className="bg-stone-50 text-xs text-stone-500">
-            <tr>
-              <th className="px-5 py-2.5 font-medium">Date</th>
-              <th className="px-3 py-2.5 font-medium">Status</th>
-              <th className="px-3 py-2.5 font-medium">Shift</th>
-              <th className="px-3 py-2.5 font-medium">In</th>
-              <th className="px-3 py-2.5 font-medium">Out</th>
-              <th className="px-3 py-2.5 font-medium">Duration</th>
-              <th className="px-5 py-2.5 text-right font-medium">OT hours</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-stone-100">
-            {days.length === 0 && (
-              <tr>
-                <td colSpan={7} className="px-5 py-8 text-center text-stone-500">
-                  No attendance records for this month.
-                </td>
-              </tr>
-            )}
-            {days.map((d) => (
-              <tr key={d.attendanceDate} className="hover:bg-stone-50/70">
-                <td className="whitespace-nowrap px-5 py-2.5 text-stone-900">
-                  {/* {formatDate(d.attendanceDate)} */}
-                  <span className="ml-2 text-stone-500">{d.dayLabel}</span>
-                </td>
-                <td className="px-3 py-2.5">
-                  <span
-                    className={`inline-block rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusStyle(
-                      d.status ?? ""
-                    )}`}
-                  >
-                    {d.status || "—"}
-                  </span>
-                </td>
-                <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-stone-600">
-                  {formatTime(d.shiftStartTime)} – {formatTime(d.shiftEndTime)}
-                </td>
-                <td className="px-3 py-2.5 tabular-nums text-stone-900">{formatTime(d.actualInTime)}</td>
-                <td className="px-3 py-2.5 tabular-nums text-stone-900">{formatTime(d.actualOutTime)}</td>
-                <td className="px-3 py-2.5 tabular-nums text-stone-600">{d.duration || "—"}</td>
-                <td className="px-5 py-2.5 text-right tabular-nums text-stone-900">
-                  {d.otPayableHours > 0 ? d.otPayableHours : "—"}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </article>
-  );
-}
+const Detail = ({ label, value }: { label: string; value: string }) => (
+  <div>
+    <span className={`mb-0.5 block text-[13px] ${muted}`}>{label}</span>
+    <b className="text-[15px] font-semibold">{value || "—"}</b>
+  </div>
+);
 
 /* ------------------------------------------------------------------ */
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
 export default function JobCardDashboard() {
-  const now = new Date();
-  const [employeeIds, setEmployeeIds] = useState<string[]>([]);
-  const [year, setYear] = useState<number>(now.getFullYear());
-  const [month, setMonth] = useState<number>(now.getMonth() + 1);
+  /* ---- employee search (same pattern as ForwardLeaveRequest) ---- */
+  const [employeeOptions, setEmployeeOptions] = useState<Option[]>([]);
+  const [searchedEmployees, setSearchedEmployees] = useState<Employee[]>([]);
+  const [employee, setEmployee] = useState<Employee | null>(null);
+  const [searchKey, setSearchKey] = useState(0); // remounts the dropdown to clear it
 
+  const { control, register, setValue, formState: { errors } } = useForm<SearchForm>({
+    defaultValues: { employeeId: "" },
+  });
+
+  const handleEmployeeSearch = async (searchText: string) => {
+    if (!searchText.trim()) {
+      setEmployeeOptions([]);
+      setSearchedEmployees([]);
+      return;
+    }
+    try {
+      const response = await api.get<Employee[]>(
+        `${API_ROUTES.EMPLOYEE_MASTERS}/basic-information?searchText=${encodeURIComponent(searchText.trim())}`
+      );
+      const data = response.data ?? [];
+      setSearchedEmployees(data);
+      setEmployeeOptions(
+        data.map((e) => ({ label: `${e.employeeCode} - ${e.employeeName}`, value: e.employeeId }))
+      );
+    } catch (err) {
+      console.error("Failed to search employees:", err);
+      setEmployeeOptions([]);
+      setSearchedEmployees([]);
+    }
+  };
+
+  const handleEmployeeSelect = (option: Option) => {
+    const found = searchedEmployees.find((e) => String(e.employeeId) === String(option.value));
+    if (!found) {
+      console.error("Employee not found:", option);
+      return;
+    }
+    setEmployee(found);
+    setCards(null);
+    setSelectedKey(null);
+    setValue("employeeId", "");
+    setEmployeeOptions([]);
+    setSearchedEmployees([]);
+    setSearchKey((k) => k + 1);
+  };
+
+  /* ---- filters ---- */
+  const [fromDate, setFromDate] = useState(monthStart);
+  const [toDate, setToDate] = useState(monthEnd);
+  const [showAdv, setShowAdv] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [otFilter, setOtFilter] = useState("");
+
+  /* ---- data ---- */
   const [cards, setCards] = useState<JobCard[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const years = useMemo(() => {
-    const y = new Date().getFullYear();
-    return Array.from({ length: 8 }, (_, i) => y + 1 - i);
-  }, []);
+  /* ---- ui state ---- */
+  const [dark, setDark] = useState(false);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [edits, setEdits] = useState<Record<string, Edit>>({});
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Edit | null>(null);
+  const [draftError, setDraftError] = useState("");
+  const [preview, setPreview] = useState(false);
 
-  const canSearch = employeeIds.length > 0 && !loading;
+  const header = cards?.[0]?.header ?? null;
 
   const fetchJobCards = async () => {
+    if (!employee) return;
+    if (!fromDate || !toDate || fromDate > toDate) {
+      setError("Choose a valid date range (From date must not be after To date).");
+      return;
+    }
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    // employeeIds is an array query param -> employeeIds=1&employeeIds=2
-    const params = new URLSearchParams();
-    employeeIds.forEach((id) => params.append("employeeIds", id));
-    params.set("year", String(year));
-    params.set("month", String(month));
-
     setLoading(true);
     setError(null);
+    setSelectedKey(null);
+    setOpenKey(null);
     try {
-      const res = await api.get(`/job-card?${params.toString()}`);
-      const data: JobCard[] = res.data;
-      setCards(Array.isArray(data) ? data : []);
+      const results = await Promise.all(
+        monthsBetween(fromDate, toDate).map(async ({ year, month }) => {
+          const params = new URLSearchParams();
+          params.append("employeeIds", String(employee.employeeId));
+          params.set("year", String(year));
+          params.set("month", String(month));
+          const res = await api.get<JobCard[]>(`/job-card?${params.toString()}`, { signal: controller.signal });
+          return Array.isArray(res.data) ? res.data : [];
+        })
+      );
+      setCards(results.flat());
     } catch (err) {
-      if ((err as Error).name === "AbortError") return;
+      const e = err as Error;
+      if (e.name === "AbortError" || e.name === "CanceledError") return;
       setCards(null);
-      setError((err as Error).message || "Something went wrong while loading job cards.");
+      setError(e.message || "Something went wrong while loading the job card.");
     } finally {
       if (abortRef.current === controller) setLoading(false);
     }
   };
 
+  const resetAll = () => {
+    setFromDate(monthStart());
+    setToDate(monthEnd());
+    setStatusFilter("");
+    setOtFilter("");
+    setOpenKey(null);
+    setDraft(null);
+  };
+
+  /* ---- derived rows ---- */
+  const allRows: Row[] = useMemo(
+    () =>
+      (cards ?? [])
+        .flatMap((c) => c.days)
+        .map((day, i) => ({ key: `${dateOnly(day.attendanceDate)}#${i}`, day, date: dateOnly(day.attendanceDate) }))
+        .filter((r) => r.date >= fromDate && r.date <= toDate)
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    [cards, fromDate, toDate]
+  );
+
+  const eff = (r: Row) => {
+    const e = edits[r.key];
+    const inM = e ? toMin(e.inTime) : toMin(r.day.actualInTime);
+    const outM = e ? toMin(e.outTime) : toMin(r.day.actualOutTime);
+    let duty = durationMin(r.day.duration);
+    let ot = r.day.otPayableHours;
+    if (e) {
+      duty = inM != null && outM != null ? (outM >= inM ? outM - inM : outM + 1440 - inM) : 0;
+      if (e.otHours != null) ot = e.otHours;
+    }
+    return { inM, outM, duty, otMin: Math.round(ot * 60), edited: !!e, otManual: !!e && e.otHours != null };
+  };
+
+  const rows = allRows.filter((r) => {
+    if (statusFilter && r.day.status !== statusFilter) return false;
+    const ot = eff(r).otMin;
+    if (otFilter === "yes" && ot <= 0) return false;
+    if (otFilter === "no" && ot > 0) return false;
+    if (otFilter === "8h" && ot < 480) return false;
+    if (otFilter === "part" && (ot <= 0 || ot >= 480)) return false;
+    return true;
+  });
+
+  const statuses = useMemo(
+    () => Array.from(new Set(allRows.map((r) => r.day.status).filter(Boolean))).sort(),
+    [allRows]
+  );
+
+  const groups = useMemo(() => {
+    const map = new Map<string, Row[]>();
+    rows.forEach((r) => map.set(r.date, [...(map.get(r.date) ?? []), r]));
+    return Array.from(map.values());
+  }, [rows, edits]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const stats = useMemo(() => {
+    let present = 0, off = 0, abs = 0, missing = 0, exc = 0, work = 0, ot = 0;
+    rows.forEach((r) => {
+      const s = r.day.status;
+      if (isWorked(s)) present++;
+      if (/^weekly off$/i.test(s)) off++;
+      if (/absent/i.test(s)) abs++;
+      if (/missing/i.test(s)) missing++;
+      if (/exception/i.test(s)) exc++;
+      const e = eff(r);
+      work += e.duty;
+      ot += e.otMin;
+    });
+    return { days: groups.length, present, off, abs, missing, exc, work, ot };
+  }, [rows, groups, edits]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const selected = rows.find((r) => r.key === selectedKey) ?? null;
+  const code = employee?.employeeCode ?? header?.employeeId ?? "";
+  const name = employee?.employeeName ?? header?.employeeName ?? "";
+
+  /* ---- corrections ---- */
+  const openCorrection = (r: Row) => {
+    const e = edits[r.key];
+    setOpenKey(r.key);
+    setDraftError("");
+    setDraft(
+      e ?? {
+        inTime: hhmm(toMin(r.day.actualInTime)) || null,
+        outTime: hhmm(toMin(r.day.actualOutTime)) || null,
+        otHours: null,
+        reason: "",
+      }
+    );
+  };
+
+  const saveCorrection = (r: Row) => {
+    if (!draft) return;
+    if (!draft.reason.trim()) {
+      setDraftError("Add a reason so the correction can be audited.");
+      return;
+    }
+    // TODO: persist to your API here, then update local state on success.
+    setEdits((prev) => ({ ...prev, [r.key]: { ...draft, reason: draft.reason.trim() } }));
+    setOpenKey(null);
+    setDraft(null);
+    toast.success("Correction saved");
+  };
+
+  /* ---- render helpers ---- */
+  const timeCell = (r: Row, m: number | null, raw: string | null) =>
+    !raw && !m && /missing/i.test(r.day.status) ? (
+      <span className="font-bold text-[#b42318] dark:text-[#ff9a8f]">NULL</span>
+    ) : (
+      fmt12(m)
+    );
+
+  const renderRow = (r: Row, k: number, g: Row[]) => {
+    const e = eff(r);
+    const isHead = k === 0 && g.length > 1;
+    const sel = r.key === selectedKey;
+    const total = isHead ? g.reduce((a, x) => a + eff(x).duty + eff(x).otMin, 0) : 0;
+    const otTotal = isHead ? g.reduce((a, x) => a + eff(x).otMin, 0) : 0;
+    const open = openKey === r.key && draft;
+
+    let dateCell: React.ReactNode = r.day.dayLabel || dlabel(r.date);
+    if (isHead)
+      dateCell = (
+        <span className="inline-flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={!!expanded[r.date]}
+            onClick={(ev) => ev.stopPropagation()}
+            onChange={(ev) => setExpanded((p) => ({ ...p, [r.date]: ev.target.checked }))}
+            aria-label={`Show all duties on ${dlabel(r.date)}`}
+            className="h-[18px] w-[18px] cursor-pointer accent-[#0f5c6e]"
+          />
+          <span>{dateCell}</span>
+          <span className="rounded-full border border-[#0f5c6e] bg-[#e3f1f4] px-2.5 py-px text-xs text-[#0f5c6e] dark:border-[#4cc2d8] dark:bg-[#1b3641] dark:text-[#4cc2d8]">
+            {g.length === 2 ? "Double shift" : `${g.length} duties`}
+          </span>
+        </span>
+      );
+    else if (k > 0)
+      dateCell = <span className={`pl-6 text-[13px] ${muted}`}>Duty {k + 1} · {dateCell}</span>;
+
+    const bg = sel
+      ? "bg-[#e3f1f4] dark:bg-[#1b3641]"
+      : k > 0
+      ? "bg-[#f2f5f7] dark:bg-[#0e1a21]"
+      : "hover:bg-[#f2f5f7] dark:hover:bg-[#1b3641]/50";
+
+    return (
+      <Fragment key={r.key}>
+        <tr
+          onClick={() => setSelectedKey(r.key)}
+          className={`cursor-pointer ${bg} ${k > 0 ? "shadow-[inset_3px_0_0_#0f5c6e]" : ""}`}
+        >
+          <td className={td}>{code}</td>
+          <td className={td}>{name}</td>
+          <td className={td}>{dateCell}</td>
+          <td className={`${td} tabular-nums`}>{timeCell(r, e.inM, r.day.actualInTime)}</td>
+          <td className={`${td} tabular-nums`}>{timeCell(r, e.outM, r.day.actualOutTime)}</td>
+          <td className={`${td} tabular-nums`}>{fmt12(toMin(r.day.shiftStartTime))}</td>
+          <td className={`${td} tabular-nums`}>
+            {isHead ? hrs(total) : hrs(e.duty)}
+            {isHead && <span className="ml-1.5 text-xs text-[#6d28d9] dark:text-[#b79cff]">total</span>}
+          </td>
+          <td className={td}>{header?.shiftName}</td>
+          <td className={td}>
+            <span className={`inline-block rounded-full px-2.5 py-0.5 text-[12.5px] font-medium ${statusStyle(r.day.status)}`}>
+              {r.day.status || "—"}
+            </span>
+            {e.edited && <span className="ml-1.5 text-xs text-[#6d28d9] dark:text-[#b79cff]">edited</span>}
+          </td>
+          <td className={`${td} tabular-nums`}>
+            {isHead ? hrs(otTotal) : hrs(e.otMin)}
+            {e.otManual && <span className="ml-1.5 text-xs text-[#6d28d9] dark:text-[#b79cff]">manual</span>}
+          </td>
+          <td className={td}>
+            <button
+              type="button"
+              className={linkBtn}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setSelectedKey(r.key);
+                if (openKey === r.key) { setOpenKey(null); setDraft(null); } else openCorrection(r);
+              }}
+            >
+              {openKey === r.key ? "Close" : "Correct"}
+            </button>
+          </td>
+        </tr>
+
+        {open && draft && (
+          <tr>
+            <td colSpan={11} className="bg-[#e3f1f4] px-4 py-3.5 dark:bg-[#1b3641]">
+              <div className="grid gap-5 md:grid-cols-3">
+                <div>
+                  <label className={labelCls} htmlFor="c-in">In time</label>
+                  <input id="c-in" type="time" className={field} value={draft.inTime ?? ""}
+                    onChange={(ev) => setDraft({ ...draft, inTime: ev.target.value || null })} />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="c-out">Out time</label>
+                  <input id="c-out" type="time" className={field} value={draft.outTime ?? ""}
+                    onChange={(ev) => setDraft({ ...draft, outTime: ev.target.value || null })} />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="c-ot">Give OT manually in hours (empty keeps auto)</label>
+                  <input id="c-ot" type="number" min={0} max={16} step={0.25} className={field}
+                    value={draft.otHours ?? ""}
+                    onChange={(ev) => setDraft({ ...draft, otHours: ev.target.value === "" ? null : Number(ev.target.value) })} />
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap items-end gap-2.5">
+                <div className="min-w-[220px] flex-1">
+                  <label className={labelCls} htmlFor="c-reason">Reason for correction</label>
+                  <input id="c-reason" className={field} value={draft.reason}
+                    placeholder="Required, e.g. supervisor verified exit time"
+                    onChange={(ev) => setDraft({ ...draft, reason: ev.target.value })} />
+                </div>
+                {draftError && <p className="text-sm text-[#b42318] dark:text-[#ff9a8f]">{draftError}</p>}
+                <button type="button" className={btn} onClick={() => { setOpenKey(null); setDraft(null); }}>Cancel</button>
+                <button type="button" className={btnPrimary} onClick={() => saveCorrection(r)}>Save correction</button>
+              </div>
+            </td>
+          </tr>
+        )}
+      </Fragment>
+    );
+  };
+
+  /* ---- print preview ---- */
+  if (preview) {
+    const cell = "border border-[#bbb] px-1.5 py-1 text-left align-top text-[11px] text-[#111]";
+    const info: [string, string][] = [
+      ["Employee ID", code],
+      ["Name", name],
+      ["Designation", header?.designation ?? ""],
+      ["Department", header?.department ?? ""],
+      ["Grade", header?.grade ?? ""],
+      ["Shift", header?.shiftName ?? ""],
+      ["Dimension", header?.dimension ?? ""],
+      ["Joined", formatDate(header?.joiningDate)],
+    ];
+    const pstats: [string | number, string][] = [
+      [stats.days, "Days shown"], [stats.present, "Worked days"], [stats.off, "Weekly off"], [stats.abs, "Absent"],
+      [stats.missing, "Missing punch"], [stats.exc, "Exception"], [hrs(stats.work), "Total duty hours"], [hrs(stats.ot), "Total OT"],
+    ];
+    return (
+      <div className="fixed inset-0 z-50 overflow-auto bg-gray-500 pb-8 print:static print:overflow-visible print:bg-white print:pb-0">
+        <div className="sticky top-0 z-10 flex items-center justify-between bg-gray-800 px-4 py-2.5 text-white print:hidden">
+          <b>Print preview</b>
+          <span className="flex gap-2">
+            <button type="button" onClick={() => window.print()} className="rounded-md bg-blue-600 px-3.5 py-2 text-sm font-bold">Print</button>
+            <button type="button" onClick={() => setPreview(false)} className="rounded-md bg-white px-3.5 py-2 text-sm text-gray-900">Close</button>
+          </span>
+        </div>
+        <div className="mx-auto my-5 box-border w-[210mm] max-w-full bg-white p-[12mm] text-xs leading-snug text-[#111] shadow-xl print:m-0 print:w-auto print:max-w-none print:p-0 print:shadow-none">
+          <div className="mb-2.5 flex items-end justify-between border-b-2 border-[#111] pb-2">
+            <div>
+              <div className="text-[13px] text-[#444]">{header?.department}</div>
+              <h1 className="text-xl font-bold">Job Card</h1>
+            </div>
+            <b className="text-xs text-[#333]">{formatDate(fromDate)} – {formatDate(toDate)}</b>
+          </div>
+          <div className="mb-3 grid grid-cols-4 gap-x-3.5 gap-y-2 border border-[#bbb] p-2.5">
+            {info.map(([k, v]) => (
+              <div key={k}><span className="block text-[10px] text-[#666]">{k}</span><b className="text-[12.5px]">{v || "—"}</b></div>
+            ))}
+          </div>
+          <table className="w-full border-collapse">
+            <thead className="table-header-group">
+              <tr>
+                {["Date", "In", "Out", "Shift login time", "Duty hours", "Shift", "Status", "OT"].map((h) => (
+                  <th key={h} className={`${cell} bg-[#eee] text-[10.5px] font-bold`}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 && (
+                <tr><td colSpan={8} className={`${cell} py-4 text-center`}>No job card rows match these filters.</td></tr>
+              )}
+              {rows.map((r) => {
+                const e = eff(r);
+                return (
+                  <tr key={r.key} className="break-inside-avoid">
+                    <td className={cell}>{r.day.dayLabel || dlabel(r.date)}</td>
+                    <td className={cell}>{timeCell(r, e.inM, r.day.actualInTime)}</td>
+                    <td className={cell}>{timeCell(r, e.outM, r.day.actualOutTime)}</td>
+                    <td className={cell}>{fmt12(toMin(r.day.shiftStartTime))}</td>
+                    <td className={cell}>{hrs(e.duty)}</td>
+                    <td className={cell}>{header?.shiftName}</td>
+                    <td className={cell}>{r.day.status}{e.edited ? " (edited)" : ""}</td>
+                    <td className={cell}>{hrs(e.otMin)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="mt-3 grid grid-cols-4 gap-2">
+            {pstats.map(([v, k]) => (
+              <div key={k} className="border border-[#bbb] px-2 py-1.5"><b className="block text-[15px]">{v}</b><span className="text-[10.5px] text-[#555]">{k}</span></div>
+            ))}
+          </div>
+          <div className="mt-12 grid grid-cols-3 gap-8 text-center text-[11px]">
+            {["Employee", "Department Head", "HR & Admin"].map((s) => (
+              <div key={s} className="border-t border-[#111] pt-1">{s}</div>
+            ))}
+          </div>
+          <p className="mt-3.5 text-[10px] text-[#666]">Printed on {formatDate(new Date().toISOString())}</p>
+        </div>
+      </div>
+    );
+  }
+
+  /* ---- main render ---- */
+  const logBox = "mb-2.5 rounded-md border-l-[3px] border-[#0f5c6e] bg-[#f2f5f7] px-2.5 py-2 text-[13px] leading-snug dark:border-[#4cc2d8] dark:bg-[#0e1a21]";
+  const logRow = "grid grid-cols-[72px_1fr_auto] items-center gap-2 border-b border-[#d9e0e5] py-1.5 last:border-0 dark:border-[#27404d]";
+
   return (
-    <main className="min-h-screen bg-stone-100 text-stone-900">
-      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-        <h1 className="text-2xl font-semibold">Job cards</h1>
-        <p className="mt-1 text-sm text-stone-600">
-          Monthly attendance, working hours and overtime for one or more employees.
-        </p>
-
-        {/* Filters */}
-        <section className="mt-6 rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (canSearch) void fetchJobCards();
-            }}
-            className="grid gap-4 md:grid-cols-[1fr_140px_170px_auto] md:items-end"
-          >
+    <div className={dark ? "dark" : ""}>
+      <main className="min-h-screen bg-[#f2f5f7] font-['Hanken_Grotesk',system-ui,-apple-system,'Segoe_UI',sans-serif] text-[15px] leading-normal text-[#14212b] dark:bg-[#0e1a21] dark:text-[#e6edf1]">
+        <div className="mx-auto max-w-[1340px] px-4 pb-12 pt-5">
+          <header className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-stone-700">Employee IDs</label>
-              <EmployeeIdInput value={employeeIds} onChange={setEmployeeIds} />
-              <p className="mt-1 text-xs text-stone-500">
-                Separate IDs with Enter, comma or space. You can also paste a list.
-              </p>
-            </div>
-
-            <div>
-              <label htmlFor="jc-year" className="mb-1.5 block text-sm font-medium text-stone-700">
-                Year
-              </label>
-              <select
-                id="jc-year"
-                value={year}
-                onChange={(e) => setYear(Number(e.target.value))}
-                className="h-[42px] w-full rounded-lg border border-stone-300 bg-white px-3 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
-              >
-                {years.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="jc-month" className="mb-1.5 block text-sm font-medium text-stone-700">
-                Month
-              </label>
-              <select
-                id="jc-month"
-                value={month}
-                onChange={(e) => setMonth(Number(e.target.value))}
-                className="h-[42px] w-full rounded-lg border border-stone-300 bg-white px-3 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
-              >
-                {MONTHS.map((m, i) => (
-                  <option key={m} value={i + 1}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex gap-2">
-              <button
-                type="submit"
-                disabled={!canSearch}
-                className="h-[42px] rounded-lg bg-teal-700 px-5 text-sm font-medium text-white hover:bg-teal-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-stone-300"
-              >
-                {loading ? "Loading…" : "Load job cards"}
-              </button>
-              {employeeIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmployeeIds([]);
-                    setCards(null);
-                    setError(null);
-                  }}
-                  className="h-[42px] rounded-lg border border-stone-300 px-4 text-sm font-medium text-stone-700 hover:bg-stone-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                >
-                  Clear
-                </button>
+              <h1 className="text-[26px] font-bold tracking-tight">
+                Job Card{employee ? ` — ${code} (${name})` : ""}
+              </h1>
+              {header && (
+                <p className={`text-sm ${muted}`}>
+                  {header.department} · {header.designation} (Grade {header.grade})
+                </p>
               )}
             </div>
-          </form>
-        </section>
+            <button type="button" onClick={() => setDark((d) => !d)} className={btn}>
+              {dark ? "Light mode" : "Dark mode"}
+            </button>
+          </header>
 
-        {/* Results */}
-        <section className="mt-6 space-y-6" aria-live="polite">
+          <div className="grid items-start gap-4 lg:grid-cols-[1fr_380px]">
+            <div>
+              <form
+                className={panel}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void fetchJobCards();
+                }}
+              >
+                <div className="mb-3 max-w-[420px]">
+                  {/* Same searchable dropdown as ForwardLeaveRequest */}
+                  <CommonInputField
+                    key={searchKey}
+                    label="Search Employee"
+                    name="employeeId"
+                    register={register}
+                    control={control}
+                    errors={errors}
+                    type="searchable-dropdown"
+                    options={employeeOptions}
+                    placeholder="Search by Employee ID or Name"
+                    onSearchChange={handleEmployeeSearch}
+                    onOptionSelect={handleEmployeeSelect}
+                  />
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className={labelCls} htmlFor="jc-code">Employee ID</label>
+                    <input id="jc-code" className={field} value={employee?.employeeCode ?? ""} readOnly placeholder="Select an employee" />
+                  </div>
+                  <div>
+                    <label className={labelCls} htmlFor="jc-name">Name</label>
+                    <input id="jc-name" className={field} value={employee?.employeeName ?? ""} readOnly />
+                  </div>
+                  <div>
+                    <label className={labelCls} htmlFor="jc-from">From date</label>
+                    <input id="jc-from" type="date" className={field} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className={labelCls} htmlFor="jc-to">To date</label>
+                    <input id="jc-to" type="date" className={field} value={toDate} onChange={(e) => setToDate(e.target.value)} />
+                  </div>
+                </div>
+
+                <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                  <button type="submit" disabled={!employee || loading} className={btnPrimary}>
+                    {loading ? "Loading…" : "Filter"}
+                  </button>
+                  <button type="button" className={btn} onClick={resetAll}>Reset</button>
+                  <button type="button" className={linkBtn} aria-expanded={showAdv} onClick={() => setShowAdv((v) => !v)}>
+                    {showAdv ? "Hide advanced filter" : "Advanced filter"}
+                  </button>
+                  <button type="button" className={btn} disabled={!cards} onClick={() => setPreview(true)}>
+                    Print preview
+                  </button>
+                </div>
+
+                {showAdv && (
+                  <div className="mt-3.5 grid gap-3 border-t border-dashed border-[#d9e0e5] pt-3.5 dark:border-[#27404d] sm:grid-cols-2">
+                    <div>
+                      <label className={labelCls} htmlFor="a-status">Attendance status</label>
+                      <select id="a-status" className={field} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                        <option value="">All</option>
+                        {statuses.map((s) => <option key={s} value={s}>{s}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelCls} htmlFor="a-ot">Overtime (OT)</label>
+                      <select id="a-ot" className={field} value={otFilter} onChange={(e) => setOtFilter(e.target.value)}>
+                        <option value="">All days</option>
+                        <option value="yes">With OT only (&gt; 0h)</option>
+                        <option value="no">No OT (0h)</option>
+                        <option value="8h">8h OT (≥ 8h)</option>
+                        <option value="part">Partial OT (&lt; 8h)</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </form>
+
+              <dl className={`${panel} mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3`}>
+                <Detail label="Designation" value={header?.designation ?? employee?.designationName ?? ""} />
+                <Detail label="Department" value={header?.department ?? employee?.departmentName ?? ""} />
+                <Detail label="Grade" value={header?.grade ?? ""} />
+                <Detail label="Shift" value={header?.shiftName ?? ""} />
+                <Detail label="Dimension" value={header?.dimension ?? ""} />
+                <Detail label="Joined" value={formatDate(header?.joiningDate)} />
+              </dl>
+            </div>
+
+            {/* Punch log */}
+            <aside className={panel} aria-live="polite">
+              <h2 className="mb-0.5 text-base font-bold">Punch log</h2>
+              {!selected ? (
+                <p className={`py-2 text-sm ${muted}`}>Select a job card row to see the punches and remarks for that day.</p>
+              ) : (
+                <>
+                  <p className={`mb-2.5 text-[13.5px] ${muted}`}>
+                    {name} ({code})
+                    <br />
+                    {dlabel(selected.date)} · {header?.shiftName}
+                  </p>
+                  {selected.day.logic && (
+                    <div className={logBox}><b className={`mb-0.5 block text-xs ${muted}`}>Why this punch happened</b>{selected.day.logic}</div>
+                  )}
+                  {selected.day.remarks && (
+                    <div className={logBox}><b className={`mb-0.5 block text-xs ${muted}`}>Remarks</b>{selected.day.remarks}</div>
+                  )}
+                  {edits[selected.key] && (
+                    <p className={`py-1 text-sm ${muted}`}>Manual correction: {edits[selected.key].reason}</p>
+                  )}
+                  <ul>
+                    {selected.day.punches?.length
+                      ? selected.day.punches.map((p, i) => (
+                          <li key={i} className={logRow}>
+                            <span className="font-bold tabular-nums">{fmt12(toMin(p.time))}</span>
+                            <span className={`text-[12.5px] ${muted}`}>{[p.device, p.note].filter(Boolean).join(" · ")}</span>
+                            <span className={`text-[12.5px] ${muted}`}>{p.duplicate ? "Duplicate" : p.kind ?? "Punch"}</span>
+                          </li>
+                        ))
+                      : [["In punch", selected.day.actualInTime], ["Out punch", selected.day.actualOutTime]].map(([k, v]) => (
+                          <li key={k} className={logRow}>
+                            <span className="font-bold tabular-nums">{fmt12(toMin(v))}</span>
+                            <span className={`text-[12.5px] ${muted}`}>{k}</span>
+                            <span />
+                          </li>
+                        ))}
+                  </ul>
+                </>
+              )}
+            </aside>
+          </div>
+
           {error && (
-            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-              <p className="font-medium">Couldn’t load job cards</p>
+            <div role="alert" className="mt-4 rounded-lg border border-[#b42318]/30 bg-[#fde7e4] p-4 text-sm text-[#b42318] dark:bg-[#3b1613] dark:text-[#ff9a8f]">
+              <p className="font-medium">Couldn’t load the job card</p>
               <p className="mt-0.5">{error}</p>
             </div>
           )}
 
-          {loading && (
-            <div className="space-y-3">
-              {[0, 1].map((i) => (
-                <div key={i} className="h-40 animate-pulse rounded-xl bg-stone-200" />
-              ))}
-            </div>
-          )}
+          {/* Table */}
+          <div className="mt-4 overflow-x-auto rounded-[10px] border border-[#d9e0e5] bg-white dark:border-[#27404d] dark:bg-[#16252e]">
+            <table className="w-full min-w-[1120px] border-collapse text-[15px]">
+              <thead>
+                <tr>
+                  {["Employee ID", "Name", "Date", "In", "Out", "Shift login time", "Duty hours", "Shift", "Status", "OT", "Correction"].map((h) => (
+                    <Th key={h}>{h}</Th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {loading ? (
+                  <tr><td colSpan={11} className={`p-9 text-center ${muted}`}>Loading job card…</td></tr>
+                ) : cards === null ? (
+                  <tr><td colSpan={11} className={`p-9 text-center ${muted}`}>Search for an employee, choose a date range and select “Filter”.</td></tr>
+                ) : rows.length === 0 ? (
+                  <tr><td colSpan={11} className={`p-9 text-center ${muted}`}>No job card rows match these filters.</td></tr>
+                ) : (
+                  groups.flatMap((g) =>
+                    g.map((r, k) => (k > 0 && !expanded[r.date] ? null : renderRow(r, k, g)))
+                  )
+                )}
+              </tbody>
+            </table>
+          </div>
 
-          {!loading && !error && cards === null && (
-            <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 p-10 text-center text-sm text-stone-500">
-              Add at least one employee ID, choose a month and select “Load job cards”.
+          {/* Summary */}
+          <section className="mt-4">
+            <h2 className="mb-2.5 text-base font-bold">Job card summary</h2>
+            <div className="flex flex-wrap gap-2.5">
+              <Stat label="Days shown" value={stats.days} />
+              <Stat label="Worked days" value={stats.present} />
+              <Stat label="Weekly off" value={stats.off} />
+              <Stat label="Absent" value={stats.abs} />
+              <Stat label="Missing punch" value={stats.missing} />
+              <Stat label="Exception" value={stats.exc} />
+              <Stat label="Total duty hours" value={hrs(stats.work)} />
+              <Stat label="Total OT" value={hrs(stats.ot)} />
             </div>
-          )}
-
-          {!loading && cards !== null && cards.length === 0 && (
-            <div className="rounded-xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-600">
-              No job cards found for the selected employees in {MONTHS[month - 1]} {year}.
-            </div>
-          )}
-
-          {!loading &&
-            cards?.map((card) => (
-              <JobCardView key={`${card.header.employeeId}-${card.header.year}-${card.header.month}`} card={card} />
-            ))}
-        </section>
-      </div>
-    </main>
+          </section>
+        </div>
+      </main>
+    </div>
   );
 }
