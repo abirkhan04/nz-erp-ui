@@ -6,6 +6,8 @@ import type { Option } from "../components/CommonInputFields";
 import CommonInputField from "../components/CommonInputFields";
 import { api } from "../api/client";
 import { API_ROUTES } from "../api/routes";
+import { useGet } from "../hooks/useGet";
+import { EmployeeCategory, EmployeeNature } from "./EmployeeInformation/types";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -88,6 +90,84 @@ interface Row {
 interface SearchForm {
   employeeId: string; // only used by the search dropdown
 }
+
+/* Advanced filters */
+interface AdvFilters {
+  departmentId: string;
+  sectionId: string;
+  employeeNature: string; // "Employee type"
+  designationId: string;
+  salaryScheme: string; // paymentMethod: BANK | MOBILE_BANKING | CASH
+  shiftId: string;
+  employeeCategory: string;
+  employeeStatus: string;
+  attendanceStatus: string;
+  otFilter: string;
+  joiningFrom: string;
+  joiningTo: string;
+}
+
+const EMPTY_ADV: AdvFilters = {
+  departmentId: "",
+  sectionId: "",
+  employeeNature: "",
+  designationId: "",
+  salaryScheme: "",
+  shiftId: "",
+  employeeCategory: "",
+  employeeStatus: "",
+  attendanceStatus: "",
+  otFilter: "",
+  joiningFrom: "",
+  joiningTo: "",
+};
+
+// state key -> backend query param name (rename to match your API)
+const ADV_PARAM_MAP: Record<keyof AdvFilters, string> = {
+  departmentId: "departmentId",
+  sectionId: "sectionId",
+  employeeNature: "employeeNature",
+  designationId: "designationId",
+  salaryScheme: "paymentMethod",
+  shiftId: "shiftId",
+  employeeCategory: "employeeTypeId", // HR page sends category as employeeTypeId
+  employeeStatus: "employeeStatus",
+  attendanceStatus: "attendanceStatus",
+  otFilter: "overtime",
+  joiningFrom: "joiningDateFrom",
+  joiningTo: "joiningDateTo",
+};
+
+const SALARY_SCHEMES: Option[] = [
+  { label: "Bank", value: "BANK" },
+  { label: "Mobile Banking", value: "MOBILE_BANKING" },
+  { label: "Cash", value: "CASH" },
+];
+
+// The HR page has no employee status list, so adjust these to your backend values
+const EMPLOYEE_STATUSES: Option[] = [
+  { label: "Active", value: "Active" },
+  { label: "Inactive", value: "Inactive" },
+  { label: "Resigned", value: "Resigned" },
+  { label: "Terminated", value: "Terminated" },
+];
+
+const OT_OPTIONS: Option[] = [
+  { label: "With OT only (> 0h)", value: "yes" },
+  { label: "No OT (0h)", value: "no" },
+  { label: "8h OT (≥ 8h)", value: "8h" },
+  { label: "Partial OT (< 8h)", value: "part" },
+];
+
+const BASE_ATTENDANCE_STATUSES = [
+  "Present",
+  "Absent",
+  "Weekly Off",
+  "Holiday",
+  "Leave",
+  "Missing Punch",
+  "Exception",
+];
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -180,7 +260,7 @@ const isWorked = (s: string) => /present|attendance|official/i.test(s);
 /* Shared class names */
 const panel = "rounded-[10px] border border-[#d9e0e5] bg-white p-4 dark:border-[#27404d] dark:bg-[#16252e]";
 const field =
-  "w-full rounded-md border border-[#d9e0e5] bg-[#f2f5f7] px-2.5 py-2 text-[15px] text-[#14212b] focus:outline-2 focus:outline-offset-1 focus:outline-[#0f5c6e] dark:border-[#27404d] dark:bg-[#0e1a21] dark:text-[#e6edf1] dark:focus:outline-[#4cc2d8]";
+  "w-full rounded-md border border-[#d9e0e5] bg-[#f2f5f7] px-2.5 py-2 text-[15px] text-[#14212b] focus:outline-2 focus:outline-offset-1 focus:outline-[#0f5c6e] disabled:cursor-not-allowed disabled:opacity-60 dark:border-[#27404d] dark:bg-[#0e1a21] dark:text-[#e6edf1] dark:focus:outline-[#4cc2d8]";
 const labelCls = "mb-1 block text-[13px] text-[#5d6b76] dark:text-[#93a4b0]";
 const btn =
   "rounded-md border border-[#d9e0e5] bg-white px-3.5 py-2 text-[15px] text-[#14212b] hover:bg-[#f2f5f7] focus-visible:outline-2 focus-visible:outline-[#0f5c6e] dark:border-[#27404d] dark:bg-[#16252e] dark:text-[#e6edf1] dark:hover:bg-[#1b3641]";
@@ -211,6 +291,34 @@ const Detail = ({ label, value }: { label: string; value: string }) => (
   <div>
     <span className={`mb-0.5 block text-[13px] ${muted}`}>{label}</span>
     <b className="text-[15px] font-semibold">{value || "—"}</b>
+  </div>
+);
+
+const SelectField = ({
+  id, label, value, onChange, options, allLabel = "All", disabled,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  options: Option[];
+  allLabel?: string;
+  disabled?: boolean;
+}) => (
+  <div>
+    <label className={labelCls} htmlFor={id}>{label}</label>
+    <select
+      id={id}
+      className={field}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      <option value="">{allLabel}</option>
+      {options.map((o) => (
+        <option key={String(o.value)} value={String(o.value)}>{o.label}</option>
+      ))}
+    </select>
   </div>
 );
 
@@ -270,8 +378,48 @@ export default function JobCardDashboard() {
   const [fromDate, setFromDate] = useState(monthStart);
   const [toDate, setToDate] = useState(monthEnd);
   const [showAdv, setShowAdv] = useState(false);
-  const [statusFilter, setStatusFilter] = useState("");
-  const [otFilter, setOtFilter] = useState("");
+  const [adv, setAdv] = useState<AdvFilters>(EMPTY_ADV);
+  const setAdvField = (k: keyof AdvFilters, v: string) =>
+    setAdv((p) => ({
+      ...p,
+      [k]: v,
+      ...(k === "departmentId" ? { sectionId: "" } : {}), // section depends on department
+    }));
+
+  /* ---- advanced filter lookups (same endpoints as HRExecutiveEntryDetails) ---- */
+  const { data: departments = [] } = useGet<any[]>({
+    key: ["departments"],
+    url: API_ROUTES.DEPARTMENT,
+    enabled: showAdv,
+  });
+  const { data: sections = [] } = useGet<any[]>({
+    key: ["sections", adv.departmentId],
+    url: `${API_ROUTES.SECTION}/by-department/${adv.departmentId}?includeInactive=false`,
+    enabled: showAdv && !!adv.departmentId,
+  });
+  const { data: designations = [] } = useGet<any[]>({
+    key: ["designations-all"],
+    url: API_ROUTES.DESIGNATION,
+    enabled: showAdv,
+  });
+  const { data: shifts = [] } = useGet<any[]>({
+    key: ["shifts"],
+    url: API_ROUTES.SHIFT,
+    enabled: showAdv,
+  });
+
+  const departmentOptions: Option[] = departments.map((d) => ({ label: d.departmentName, value: d.departmentId }));
+  const sectionOptions: Option[] = sections.map((s) => ({ label: s.sectionName, value: s.id }));
+  const designationOptions: Option[] = designations.map((d) => ({ label: d.designationName, value: d.id }));
+  const shiftOptions: Option[] = shifts.map((s) => ({ label: s.shiftName, value: s.id }));
+  const employeeTypeOptions: Option[] = Object.entries(EmployeeNature).map(([label, value]) => ({
+    label,
+    value: String(value),
+  }));
+  const employeeCategoryOptions: Option[] = Object.entries(EmployeeCategory).map(([label, value]) => ({
+    label,
+    value: String(value),
+  }));
 
   /* ---- data ---- */
   const [cards, setCards] = useState<JobCard[] | null>(null);
@@ -292,7 +440,7 @@ export default function JobCardDashboard() {
   const header = cards?.[0]?.header ?? null;
 
   const fetchJobCards = async () => {
-    if (!employee) return;
+    // if (!employee) return;
     if (!fromDate || !toDate || fromDate > toDate) {
       setError("Choose a valid date range (From date must not be after To date).");
       return;
@@ -309,9 +457,13 @@ export default function JobCardDashboard() {
       const results = await Promise.all(
         monthsBetween(fromDate, toDate).map(async ({ year, month }) => {
           const params = new URLSearchParams();
-          params.append("employeeIds", String(employee.employeeId));
+         if(employee?.employeeId) params.append("employeeIds", String(employee?.employeeId));
           params.set("year", String(year));
           params.set("month", String(month));
+          // advanced filters -> query params (only the ones that are set)
+          (Object.keys(adv) as (keyof AdvFilters)[]).forEach((k) => {
+            if (adv[k]) params.set(ADV_PARAM_MAP[k], adv[k]);
+          });
           const res = await api.get<JobCard[]>(`/job-card?${params.toString()}`, { signal: controller.signal });
           return Array.isArray(res.data) ? res.data : [];
         })
@@ -330,8 +482,7 @@ export default function JobCardDashboard() {
   const resetAll = () => {
     setFromDate(monthStart());
     setToDate(monthEnd());
-    setStatusFilter("");
-    setOtFilter("");
+    setAdv(EMPTY_ADV);
     setOpenKey(null);
     setDraft(null);
   };
@@ -361,17 +512,21 @@ export default function JobCardDashboard() {
   };
 
   const rows = allRows.filter((r) => {
-    if (statusFilter && r.day.status !== statusFilter) return false;
+    if (adv.attendanceStatus && r.day.status !== adv.attendanceStatus) return false;
     const ot = eff(r).otMin;
-    if (otFilter === "yes" && ot <= 0) return false;
-    if (otFilter === "no" && ot > 0) return false;
-    if (otFilter === "8h" && ot < 480) return false;
-    if (otFilter === "part" && (ot <= 0 || ot >= 480)) return false;
+    if (adv.otFilter === "yes" && ot <= 0) return false;
+    if (adv.otFilter === "no" && ot > 0) return false;
+    if (adv.otFilter === "8h" && ot < 480) return false;
+    if (adv.otFilter === "part" && (ot <= 0 || ot >= 480)) return false;
     return true;
   });
 
+  // keep the base list so the dropdown doesn't shrink once the backend filters
   const statuses = useMemo(
-    () => Array.from(new Set(allRows.map((r) => r.day.status).filter(Boolean))).sort(),
+    () =>
+      Array.from(
+        new Set([...BASE_ATTENDANCE_STATUSES, ...allRows.map((r) => r.day.status).filter(Boolean)])
+      ).sort(),
     [allRows]
   );
 
@@ -690,11 +845,11 @@ export default function JobCardDashboard() {
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <label className={labelCls} htmlFor="jc-code">Employee ID</label>
-                    <input id="jc-code" className={field} value={employee?.employeeCode ?? ""} readOnly placeholder="Select an employee" />
+                    <input id="jc-code" className={field} value={employee?.employeeCode ?? ""} readOnly placeholder="Employee ID" />
                   </div>
                   <div>
                     <label className={labelCls} htmlFor="jc-name">Name</label>
-                    <input id="jc-name" className={field} value={employee?.employeeName ?? ""} readOnly />
+                    <input id="jc-name" className={field} value={employee?.employeeName ?? ""} readOnly placeholder="Employee Name" />
                   </div>
                   <div>
                     <label className={labelCls} htmlFor="jc-from">From date</label>
@@ -707,7 +862,7 @@ export default function JobCardDashboard() {
                 </div>
 
                 <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                  <button type="submit" disabled={!employee || loading} className={btnPrimary}>
+                  <button type="submit" disabled={ loading} className={btnPrimary}>
                     {loading ? "Loading…" : "Filter"}
                   </button>
                   <button type="button" className={btn} onClick={resetAll}>Reset</button>
@@ -720,23 +875,40 @@ export default function JobCardDashboard() {
                 </div>
 
                 {showAdv && (
-                  <div className="mt-3.5 grid gap-3 border-t border-dashed border-[#d9e0e5] pt-3.5 dark:border-[#27404d] sm:grid-cols-2">
+                  <div className="mt-3.5 grid gap-3 border-t border-dashed border-[#d9e0e5] pt-3.5 dark:border-[#27404d] sm:grid-cols-2 lg:grid-cols-3">
+                    <SelectField id="a-dept" label="Department" value={adv.departmentId} options={departmentOptions}
+                      onChange={(v) => setAdvField("departmentId", v)} />
+                    <SelectField id="a-section" label="Section" value={adv.sectionId} options={sectionOptions}
+                      disabled={!adv.departmentId} onChange={(v) => setAdvField("sectionId", v)} />
+                    <SelectField id="a-type" label="Employee type" value={adv.employeeNature} options={employeeTypeOptions}
+                      onChange={(v) => setAdvField("employeeNature", v)} />
+
+                    <SelectField id="a-desig" label="Employee designation" value={adv.designationId} options={designationOptions}
+                      onChange={(v) => setAdvField("designationId", v)} />
+                    <SelectField id="a-salary" label="Salary scheme" value={adv.salaryScheme} options={SALARY_SCHEMES}
+                      onChange={(v) => setAdvField("salaryScheme", v)} />
+                    <SelectField id="a-shift" label="Assigned shift" value={adv.shiftId} options={shiftOptions}
+                      onChange={(v) => setAdvField("shiftId", v)} />
+
+                    <SelectField id="a-cat" label="Employee category" value={adv.employeeCategory} options={employeeCategoryOptions}
+                      onChange={(v) => setAdvField("employeeCategory", v)} />
+                    <SelectField id="a-estatus" label="Employee status" value={adv.employeeStatus} options={EMPLOYEE_STATUSES}
+                      onChange={(v) => setAdvField("employeeStatus", v)} />
+                    <SelectField id="a-status" label="Attendance status" value={adv.attendanceStatus}
+                      options={statuses.map((s) => ({ label: s, value: s }))}
+                      onChange={(v) => setAdvField("attendanceStatus", v)} />
+
+                    <SelectField id="a-ot" label="Overtime (OT)" value={adv.otFilter} options={OT_OPTIONS} allLabel="All days"
+                      onChange={(v) => setAdvField("otFilter", v)} />
                     <div>
-                      <label className={labelCls} htmlFor="a-status">Attendance status</label>
-                      <select id="a-status" className={field} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-                        <option value="">All</option>
-                        {statuses.map((s) => <option key={s} value={s}>{s}</option>)}
-                      </select>
+                      <label className={labelCls} htmlFor="a-jfrom">Joining date (from)</label>
+                      <input id="a-jfrom" type="date" className={field} value={adv.joiningFrom}
+                        onChange={(e) => setAdvField("joiningFrom", e.target.value)} />
                     </div>
                     <div>
-                      <label className={labelCls} htmlFor="a-ot">Overtime (OT)</label>
-                      <select id="a-ot" className={field} value={otFilter} onChange={(e) => setOtFilter(e.target.value)}>
-                        <option value="">All days</option>
-                        <option value="yes">With OT only (&gt; 0h)</option>
-                        <option value="no">No OT (0h)</option>
-                        <option value="8h">8h OT (≥ 8h)</option>
-                        <option value="part">Partial OT (&lt; 8h)</option>
-                      </select>
+                      <label className={labelCls} htmlFor="a-jto">Joining date (to)</label>
+                      <input id="a-jto" type="date" className={field} value={adv.joiningTo}
+                        onChange={(e) => setAdvField("joiningTo", e.target.value)} />
                     </div>
                   </div>
                 )}
