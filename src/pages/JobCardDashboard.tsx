@@ -50,6 +50,7 @@ interface JobCardDay {
   actualInTime: string | null;
   shiftStartTime: string | null;
   shiftEndTime: string | null;
+  shiftName: string | null;
   actualOutTime: string | null;
   duration: string | null;
   otPayableHours: number;
@@ -643,7 +644,7 @@ export default function JobCardDashboard() {
             {isHead ? hrs(total) : hrs(e.duty)}
             {isHead && <span className="ml-1.5 text-xs text-[#6d28d9] dark:text-[#b79cff]">total</span>}
           </td>
-          <td className={td}>{header?.shiftName}</td>
+          <td className={td}>{r.day?.shiftName}</td>
           <td className={td}>
             <span className={`inline-block rounded-full px-2.5 py-0.5 text-[12.5px] font-medium ${statusStyle(r.day.status)}`}>
               {r.day.status || "—"}
@@ -768,7 +769,7 @@ export default function JobCardDashboard() {
                     <td className={cell}>{timeCell(r, e.outM, r.day.actualOutTime)}</td>
                     <td className={cell}>{fmt12(toMin(r.day.shiftStartTime))}</td>
                     <td className={cell}>{hrs(e.duty)}</td>
-                    <td className={cell}>{header?.shiftName}</td>
+                    <td className={cell}>{r.day.shiftName}</td>
                     <td className={cell}>{r.day.status}{e.edited ? " (edited)" : ""}</td>
                     <td className={cell}>{hrs(e.otMin)}</td>
                   </tr>
