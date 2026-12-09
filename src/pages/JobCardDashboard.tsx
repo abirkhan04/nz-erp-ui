@@ -844,14 +844,14 @@ export default function JobCardDashboard() {
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
+                  {/* <div>
                     <label className={labelCls} htmlFor="jc-code">Employee ID</label>
                     <input id="jc-code" className={field} value={employee?.employeeCode ?? ""} readOnly placeholder="Employee ID" />
                   </div>
                   <div>
                     <label className={labelCls} htmlFor="jc-name">Name</label>
                     <input id="jc-name" className={field} value={employee?.employeeName ?? ""} readOnly placeholder="Employee Name" />
-                  </div>
+                  </div> */}
                   <div>
                     <label className={labelCls} htmlFor="jc-from">From date</label>
                     <input id="jc-from" type="date" className={field} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
