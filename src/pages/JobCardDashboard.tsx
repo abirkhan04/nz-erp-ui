@@ -454,22 +454,19 @@ export default function JobCardDashboard() {
     setError(null);
     setSelectedKey(null);
     setOpenKey(null);
+    setOpenKey(null);
     try {
-      const results = await Promise.all(
-        monthsBetween(fromDate, toDate).map(async ({ year, month }) => {
-          const params = new URLSearchParams();
-         if(employee?.employeeId) params.append("employeeIds", String(employee?.employeeId));
-          params.set("year", String(year));
-          params.set("month", String(month));
-          // advanced filters -> query params (only the ones that are set)
-          (Object.keys(adv) as (keyof AdvFilters)[]).forEach((k) => {
-            if (adv[k]) params.set(ADV_PARAM_MAP[k], adv[k]);
-          });
-          const res = await api.get<JobCard[]>(`/job-card?${params.toString()}`, { signal: controller.signal });
-          return Array.isArray(res.data) ? res.data : [];
-        })
-      );
-      setCards(results.flat());
+      const params = new URLSearchParams();
+      if (employee?.employeeId) params.append("employeeIds", String(employee?.employeeId));
+      params.set("startDate", fromDate);
+      params.set("endDate", toDate);
+      // Add advanced filters -> query params (only the ones that are set)
+      (Object.keys(adv) as (keyof AdvFilters)[]).forEach((k) => {
+        if (adv[k]) params.set(ADV_PARAM_MAP[k], adv[k]);
+      });
+
+      const res = await api.get<JobCard[]>(`/job-card?${params.toString()}`, { signal: controller.signal });
+      setCards(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
       const e = err as Error;
       if (e.name === "AbortError" || e.name === "CanceledError") return;
