@@ -8,6 +8,7 @@ import { api } from "../api/client";
 import { API_ROUTES } from "../api/routes";
 import { useGet } from "../hooks/useGet";
 import { EmployeeCategory, EmployeeNature } from "./EmployeeInformation/types";
+import { DutyPanel, getDuties, shiftText } from "./DoubleDuty";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -354,6 +355,7 @@ export default function JobCardDashboard() {
       console.error("Employee not found:", option);
       return;
     }
+    setOpenRows({});
     setEmployee(found);
     setCards(null);
     setSelectedKey(null);
@@ -420,6 +422,8 @@ export default function JobCardDashboard() {
   const [dark, setDark] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [draft, setDraft] = useState<Edit | null>(null);
@@ -430,6 +434,7 @@ export default function JobCardDashboard() {
 
   const fetchJobCards = async () => {
     // if (!employee) return;
+    setOpenRows({});
     if (!fromDate || !toDate || fromDate > toDate) {
       setError("Choose a valid date range (From date must not be after To date).");
       return;
@@ -531,6 +536,9 @@ export default function JobCardDashboard() {
       if (/missing/i.test(s)) missing++;
       if (/exception/i.test(s)) exc++;
       const e = eff(r);
+      const duties = getDuties(r.day, edits[r.key]);
+      const isDouble = duties.length > 1;
+      const isOpen = !!openRows[r.key];
       work += e.duty;
       ot += e.otMin;
     });
@@ -579,11 +587,14 @@ export default function JobCardDashboard() {
 
   const renderRow = (r: Row, k: number, g: Row[]) => {
     const e = eff(r);
+    const isOpen = !!openRows[r.key];                                // add
+    const isDouble = getDuties(r.day, edits[r.key]).length > 1;
     const isHead = k === 0 && g.length > 1;
     const sel = r.key === selectedKey;
     const total = isHead ? g.reduce((a, x) => a + eff(x).duty + eff(x).otMin, 0) : 0;
     const otTotal = isHead ? g.reduce((a, x) => a + eff(x).otMin, 0) : 0;
     const open = openKey === r.key && draft;
+    const duties = getDuties(r.day, edits[r.key]);
 
     let dateCell: React.ReactNode = r.day.dayLabel || dlabel(r.date);
     if (isHead)
@@ -609,18 +620,31 @@ export default function JobCardDashboard() {
     const bg = sel
       ? "bg-[#e3f1f4] dark:bg-[#1b3641]"
       : k > 0
-      ? "bg-[#f2f5f7] dark:bg-[#0e1a21]"
-      : "hover:bg-[#f2f5f7] dark:hover:bg-[#1b3641]/50";
+        ? "bg-[#f2f5f7] dark:bg-[#0e1a21]"
+        : "hover:bg-[#f2f5f7] dark:hover:bg-[#1b3641]/50";
 
     return (
       <Fragment key={r.key}>
         <tr
-          onClick={() => setSelectedKey(r.key)}
+          onClick={() => {
+            setSelectedKey(r.key);
+            setOpenRows((p) => ({ ...p, [r.key]: !p[r.key] }));
+          }}
           className={`cursor-pointer ${bg} ${k > 0 ? "shadow-[inset_3px_0_0_#0f5c6e]" : ""}`}
         >
           <td className={td}>{code}</td>
           <td className={td}>{name}</td>
-          <td className={td}>{dateCell}</td>
+          <td className={td}>
+            <button type="button" aria-expanded={isOpen} aria-label="Show duty detail" className="mr-2">
+              {isOpen ? "▾" : "▸"}
+            </button>
+            {dateCell}
+            {isDouble && (
+              <span className="ml-2 rounded-full bg-[#e3f1f4] px-2 py-px text-xs text-[#0f5c6e] dark:bg-[#1b3641] dark:text-[#4cc2d8]">
+                Double duty
+              </span>
+            )}
+          </td>
           <td className={`${td} tabular-nums`}>{timeCell(r, e.inM, r.day.actualInTime)}</td>
           <td className={`${td} tabular-nums`}>{timeCell(r, e.outM, r.day.actualOutTime)}</td>
           <td className={`${td} tabular-nums`}>{fmt12(toMin(r.day.shiftStartTime))}</td>
@@ -628,7 +652,7 @@ export default function JobCardDashboard() {
             {isHead ? hrs(total) : hrs(e.duty)}
             {isHead && <span className="ml-1.5 text-xs text-[#6d28d9] dark:text-[#b79cff]">total</span>}
           </td>
-          <td className={td}>{r.day?.shiftName}</td>
+          <td className={td}>{shiftText(duties, r.day.shiftName)}</td>
           <td className={td}>
             <span className={`inline-block rounded-full px-2.5 py-0.5 text-[12.5px] font-medium ${statusStyle(r.day.status)}`}>
               {r.day.status || "—"}
@@ -689,6 +713,13 @@ export default function JobCardDashboard() {
             </td>
           </tr>
         )}
+        {isOpen && (
+          <tr>
+            <td colSpan={11} className="border-b border-[#d9e0e5] bg-[#f2f5f7] px-4 py-3 dark:border-[#27404d] dark:bg-[#0e1a21]">
+              <DutyPanel duties={duties} assigned={r.day.shiftName} />
+            </td>
+          </tr>
+        )}
       </Fragment>
     );
   };
@@ -746,6 +777,7 @@ export default function JobCardDashboard() {
               )}
               {rows.map((r) => {
                 const e = eff(r);
+
                 return (
                   <tr key={r.key} className="break-inside-avoid">
                     <td className={cell}>{r.day.dayLabel || dlabel(r.date)}</td>
@@ -847,7 +879,7 @@ export default function JobCardDashboard() {
                 </div>
 
                 <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                  <button type="submit" disabled={ loading} className={btnPrimary}>
+                  <button type="submit" disabled={loading} className={btnPrimary}>
                     {loading ? "Loading…" : "Filter"}
                   </button>
                   <button type="button" className={btn} onClick={resetAll}>Reset</button>
@@ -933,19 +965,19 @@ export default function JobCardDashboard() {
                   <ul>
                     {selected.day.punches?.length
                       ? selected.day.punches.map((p, i) => (
-                          <li key={i} className={logRow}>
-                            <span className="font-bold tabular-nums">{fmt12(toMin(p.time))}</span>
-                            <span className={`text-[12.5px] ${muted}`}>{[p.device, p.note].filter(Boolean).join(" · ")}</span>
-                            <span className={`text-[12.5px] ${muted}`}>{p.duplicate ? "Duplicate" : p.kind ?? "Punch"}</span>
-                          </li>
-                        ))
+                        <li key={i} className={logRow}>
+                          <span className="font-bold tabular-nums">{fmt12(toMin(p.time))}</span>
+                          <span className={`text-[12.5px] ${muted}`}>{[p.device, p.note].filter(Boolean).join(" · ")}</span>
+                          <span className={`text-[12.5px] ${muted}`}>{p.duplicate ? "Duplicate" : p.kind ?? "Punch"}</span>
+                        </li>
+                      ))
                       : [["In punch", selected.day.actualInTime], ["Out punch", selected.day.actualOutTime]].map(([k, v]) => (
-                          <li key={k} className={logRow}>
-                            <span className="font-bold tabular-nums">{fmt12(toMin(v))}</span>
-                            <span className={`text-[12.5px] ${muted}`}>{k}</span>
-                            <span />
-                          </li>
-                        ))}
+                        <li key={k} className={logRow}>
+                          <span className="font-bold tabular-nums">{fmt12(toMin(v))}</span>
+                          <span className={`text-[12.5px] ${muted}`}>{k}</span>
+                          <span />
+                        </li>
+                      ))}
                   </ul>
                 </>
               )}
