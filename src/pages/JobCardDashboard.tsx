@@ -536,9 +536,6 @@ export default function JobCardDashboard() {
       if (/missing/i.test(s)) missing++;
       if (/exception/i.test(s)) exc++;
       const e = eff(r);
-      const duties = getDuties(r.day, edits[r.key]);
-      const isDouble = duties.length > 1;
-      const isOpen = !!openRows[r.key];
       work += e.duty;
       ot += e.otMin;
     });
