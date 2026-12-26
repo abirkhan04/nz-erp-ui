@@ -577,7 +577,7 @@ export default function JobCardDashboard() {
   /* ---- render helpers ---- */
   const timeCell = (r: Row, m: number | null, raw: string | null) =>
     !raw && !m && /missing/i.test(r.day.status) ? (
-      <span className="font-bold text-[#b42318] dark:text-[#ff9a8f]">NULL</span>
+      <span className="font-bold text-[#b42318] dark:text-[#ff9a8f]"> — </span>
     ) : (
       fmt12(m)
     );
